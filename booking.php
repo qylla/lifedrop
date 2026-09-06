@@ -1,7 +1,9 @@
 <?php
 
+// Start the session so we can check if the donor is logged in
 session_start();
 
+// Connect to the database (this file has the $conn variable)
 include "db.php";
 
 
@@ -9,6 +11,8 @@ include "db.php";
    LOGIN CHECK
 ===================================================== */
 
+// If there is no donor_id saved in the session, it means
+// the user has not logged in yet, so send them to login page
 if (!isset($_SESSION["donor_id"]) || empty($_SESSION["donor_id"])) {
 
     header("Location: login.php");
@@ -20,9 +24,11 @@ if (!isset($_SESSION["donor_id"]) || empty($_SESSION["donor_id"])) {
    VARIABLES
 ===================================================== */
 
+// These will hold messages to show the user later
 $success = "";
 $error = "";
 
+// Get the logged-in donor's ID from the session
 $donor_id = $_SESSION["donor_id"];
 
 
@@ -30,25 +36,33 @@ $donor_id = $_SESSION["donor_id"];
    GET DONOR INFORMATION
 ===================================================== */
 
+// Prepare a query to get this donor's details
+// We use "?" placeholder instead of putting $donor_id directly
+// into the SQL string -- this protects us from SQL injection
 $sql = "SELECT donor_id, name, email, blood_type, contact
         FROM donors
         WHERE donor_id = ?";
 
 $stmt = mysqli_prepare($conn, $sql);
 
+// If the query failed to prepare, stop the script and show error
 if (!$stmt) {
 
     die("Database error: " . mysqli_error($conn));
 }
 
+// "i" means we are binding an integer (donor_id is a number)
 mysqli_stmt_bind_param($stmt, "i", $donor_id);
 
+// Run the query
 mysqli_stmt_execute($stmt);
 
+// Get the result and turn it into an array we can use
 $result = mysqli_stmt_get_result($stmt);
 
 $donor = mysqli_fetch_assoc($result);
 
+// Close the statement, we don't need it anymore
 mysqli_stmt_close($stmt);
 
 
@@ -56,6 +70,8 @@ mysqli_stmt_close($stmt);
    DONOR NOT FOUND
 ===================================================== */
 
+// If for some reason no donor was found (maybe account deleted),
+// clear the session completely and send back to login
 if (!$donor) {
 
     $_SESSION = [];
@@ -71,10 +87,12 @@ if (!$donor) {
    GET DONATION LOCATIONS
 ===================================================== */
 
+// Get all donation locations to show in the dropdown list
 $locations_result = mysqli_query($conn, "SELECT name, opening_hours FROM locations ORDER BY name ASC");
 
 $donation_locations = [];
 
+// Loop through each row and store it in the array
 if ($locations_result) {
 
     while ($loc_row = mysqli_fetch_assoc($locations_result)) {
@@ -88,28 +106,37 @@ if ($locations_result) {
    BOOKING SUBMISSION
 ===================================================== */
 
+// This part only runs when the user submits the form (POST request)
 if ($_SERVER["REQUEST_METHOD"] === "POST") {
 
+    // Get the values from the form, and remove extra spaces
+    // If not set, use empty string "" instead (avoids PHP warning)
     $location = trim($_POST["location"] ?? "");
     $booking_date = trim($_POST["booking_date"] ?? "");
     $booking_time = trim($_POST["booking_time"] ?? "");
 
+    // Check 1: make sure nothing is empty
     if (
         empty($location) ||
+        empty($booking_date) ||
         empty($booking_date) ||
         empty($booking_time)
     ) {
 
         $error = "Please fill in all booking details.";
+
+    // Check 2: booking date cannot be before today
     } elseif ($booking_date < date("Y-m-d")) {
 
         $error = "Booking date cannot be earlier than today.";
+
     } else {
 
         /*
          * IMPORTANT:
-         * This section only attempts to insert if the
-         * bookings table exists.
+         * Before inserting, we check if the "bookings" table
+         * actually exists in the database. This avoids a fatal
+         * error if the table hasn't been created yet.
          */
 
         $check_table = mysqli_query(
@@ -120,14 +147,18 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
         if (!$check_table || mysqli_num_rows($check_table) === 0) {
 
             $error = "Booking system is not available yet.";
+
         } else {
 
             /* =====================================================
                90-DAY DONATION GAP CHECK
+               (A donor must wait at least 90 days between donations)
             ===================================================== */
 
+            // Assume booking is allowed unless we find a reason to block it
             $canBook = true;
 
+            // Get this donor's most recent booking date
             $gap_stmt = mysqli_prepare(
                 $conn,
                 "SELECT booking_date
@@ -144,13 +175,16 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 
                 $gap_result = mysqli_stmt_get_result($gap_stmt);
 
+                // If a previous booking exists, calculate the day gap
                 if ($last_row = mysqli_fetch_assoc($gap_result)) {
 
                     $last_date = new DateTime($last_row["booking_date"]);
                     $new_date = new DateTime($booking_date);
 
+                    // diff()->days gives number of days between 2 dates
                     $interval = abs($new_date->diff($last_date)->days);
 
+                    // If less than 90 days, block the booking
                     if ($interval < 90) {
 
                         $canBook = false;
@@ -164,11 +198,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                 mysqli_stmt_close($gap_stmt);
             }
 
-            /*
-             * Use the actual columns required by the
-             * existing booking system.
-             */
-
+            // Only insert the new booking if all checks passed
             if ($canBook) {
 
                 $sql = "INSERT INTO bookings
@@ -179,6 +209,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 
                 if ($stmt) {
 
+                    // "isss" = 1 integer (donor_id) + 3 strings (location, date, time)
                     mysqli_stmt_bind_param(
                         $stmt,
                         "isss",
@@ -191,12 +222,14 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                     if (mysqli_stmt_execute($stmt)) {
 
                         $success = "Donation booking submitted successfully.";
+
                     } else {
 
                         $error = "Unable to submit booking. Please try again.";
                     }
 
                     mysqli_stmt_close($stmt);
+
                 } else {
 
                     $error = "Unable to prepare booking.";
@@ -209,6 +242,8 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 
 /* =====================================================
    PAGE SETTINGS
+   (these variables are used by header.php, e.g. for <title>
+   and highlighting the active nav menu item)
 ===================================================== */
 
 $page_title = "Book a Donation | LifeDrop";
@@ -220,6 +255,7 @@ $hide_auth_buttons = false;
 
 /* =====================================================
    HEADER
+   (shared navbar/header code lives in another file)
 ===================================================== */
 
 require "includes/header.php";
@@ -227,6 +263,9 @@ require "includes/header.php";
 ?>
 
 <style>
+    /* All the CSS below is just for styling the page.
+       It does not affect how the booking logic works. */
+
     /* =====================================================
    BOOKING PAGE
 ===================================================== */
@@ -618,7 +657,7 @@ require "includes/header.php";
         <div class="booking-card">
 
 
-            <!-- DONOR SUMMARY -->
+            <!-- DONOR SUMMARY: shows the logged-in donor's basic info -->
 
             <div class="donor-summary">
 
@@ -641,6 +680,9 @@ require "includes/header.php";
                         <span class="summary-value">
 
                             <?php
+                            // htmlspecialchars() converts special characters
+                            // (like < > &) into safe text, so a donor can't
+                            // inject HTML/JavaScript through their name (XSS attack)
                             echo htmlspecialchars(
                                 $donor["name"]
                             );
@@ -694,7 +736,7 @@ require "includes/header.php";
             </div>
 
 
-            <!-- MESSAGES -->
+            <!-- MESSAGES: only show if $success or $error has text in it -->
 
             <?php if (!empty($success)): ?>
 
@@ -722,14 +764,14 @@ require "includes/header.php";
             <?php endif; ?>
 
 
-            <!-- FORM -->
+            <!-- FORM: sends data back to this same page (action="") -->
 
             <form
                 method="POST"
                 action="">
 
 
-                <!-- LOCATION -->
+                <!-- LOCATION DROPDOWN -->
 
                 <div class="form-group">
 
@@ -769,7 +811,7 @@ require "includes/header.php";
                 </div>
 
 
-                <!-- DATE + TIME -->
+                <!-- DATE + TIME INPUTS -->
 
                 <div class="form-row">
 
@@ -787,8 +829,12 @@ require "includes/header.php";
                             type="date"
                             name="booking_date"
                             class="form-control"
-                           min="<?php echo date("Y-m-d"); ?>" 
+                            min="<?php echo date("Y-m-d"); ?>"
                             required>
+                            <!-- min="today" stops the user from picking a past
+                                 date directly in the calendar picker.
+                                 (We still double-check this in PHP above,
+                                 because users can bypass HTML restrictions.) -->
 
                     </div>
 
@@ -814,7 +860,7 @@ require "includes/header.php";
                 </div>
 
 
-                <!-- SUBMIT -->
+                <!-- SUBMIT BUTTON -->
 
                 <button
                     type="submit"
